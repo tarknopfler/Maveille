@@ -1,0 +1,172 @@
+name: MaVeille
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * *"
+permissions:
+  contents: write
+jobs:
+  veille:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Collecter les infos
+        run: |
+          cat > collect.py <<'EOF'
+          import json, datetime, urllib.request, urllib.parse
+          import xml.etree.ElementTree as ET
+
+          TOPICS = {
+            "IA et tech": ["intelligence artificielle agents", "open source GitHub", "cybersécurité faille"],
+            "Guitare et studio": ["Satriani OR \"Steve Vai\" OR \"Andy Timmons\" OR Santana", "Reaper DAW OR TH-U OR Focusrite"],
+            "Formations": ["certification Google gratuite", "formation gratuite certifiante badge"],
+            "Bons plans": ["logiciel gratuit offre limitée", "plugin audio gratuit"],
+          }
+
+          def get(url):
+              req = urllib.request.Request(url, headers={"User-Agent": "MaVeille"})
+              return urllib.request.urlopen(req, timeout=30).read()
+
+          news = []
+          for topic, queries in TOPICS.items():
+              for q in queries:
+                  try:
+                      url = "https://news.google.com/rss/search?hl=fr&gl=FR&ceid=FR:fr&q=" + urllib.parse.quote(q + " when:7d")
+                      for item in ET.fromstring(get(url)).findall(".//item")[:8]:
+                          news.append({"topic": topic, "title": item.findtext("title"), "link": item.findtext("link")})
+                  except Exception as e:
+                      print(q, e)
+
+          try:
+              since = (datetime.date.today() - datetime.timedelta(days=7)).isoformat()
+              data = json.loads(get("https://api.github.com/search/repositories?sort=stars&per_page=10&q=created:>" + since))
+              for r in data["items"]:
+                  news.append({"topic": "IA et tech", "title": r["full_name"] + " : " + (r["description"] or "")[:120], "link": r["html_url"]})
+          except Exception as e:
+              print("github", e)
+
+          if not news:
+              raise SystemExit("Aucune info collectée")
+          with open("news.json", "w", encoding="utf-8") as f:
+              json.dump({"date": datetime.date.today().isoformat(), "items": news}, f, ensure_ascii=False)
+          EOF
+          python3 collect.py
+          git config user.name maveille
+          git config user.email maveille@users.noreply.github.com
+          git add news.json
+          git commit -m "Veille du jour" || echo "Rien de neuf"
+          git push
+
+      - name: Ecrire l'application
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          M=app_src/app/src/main
+          mkdir -p $M/java/fr/maveille $M/assets
+          cat > app_src/settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app_src/app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'fr.maveille'
+              compileSdk 34
+              defaultConfig { applicationId 'fr.maveille'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          EOF
+          cat > $M/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <application android:label="MaVeille" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > $M/java/fr/maveille/MainActivity.java <<'EOF'
+          package fr.maveille;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.webkit.*;
+
+          public class MainActivity extends Activity {
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  WebView w = new WebView(this);
+                  w.setFitsSystemWindows(true);
+                  w.getSettings().setJavaScriptEnabled(true);
+                  w.getSettings().setDomStorageEnabled(true);
+                  w.setWebViewClient(new WebViewClient() {
+                      public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                          startActivity(new Intent(Intent.ACTION_VIEW, r.getUrl()));
+                          return true;
+                      }
+                  });
+                  setContentView(w);
+                  w.loadUrl("file:///android_asset/index.html");
+              }
+          }
+          EOF
+          cat > $M/assets/index.html <<'EOF'
+          <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+          <style>
+          body{margin:0;background:#14213d;color:#f5f7fb;font:16px/1.5 sans-serif}
+          nav{position:sticky;top:0;background:#14213d;padding:8px;display:flex;gap:6px;overflow-x:auto}
+          button{background:none;border:1px solid #52638a;color:inherit;border-radius:6px;padding:8px 12px;white-space:nowrap}
+          button.on{background:#fca311;color:#14213d;border-color:#fca311}
+          article{display:flex;gap:10px;padding:14px;border-bottom:1px solid #2d3d63}
+          a{color:inherit;text-decoration:none;flex:1}
+          p{padding:0 14px}
+          </style>
+          <nav id="n"></nav><p id="s">Chargement…</p><main id="m"></main>
+          <script>
+          const URL_NEWS="https://raw.githubusercontent.com/__REPO__/HEAD/news.json";
+          const tabs=["IA et tech","Guitare et studio","Formations","Bons plans","Favoris"];
+          let items=[],tab=tabs[0],fav=JSON.parse(localStorage.getItem("fav")||"[]");
+          function draw(){
+            n.textContent="";m.textContent="";
+            tabs.forEach(t=>{const b=document.createElement("button");b.textContent=t;b.className=t==tab?"on":"";b.onclick=()=>{tab=t;draw()};n.append(b)});
+            (tab=="Favoris"?fav:items.filter(i=>i.topic==tab)).forEach(i=>{
+              const r=document.createElement("article"),a=document.createElement("a"),b=document.createElement("button");
+              a.href=i.link;a.textContent=i.title;
+              const saved=fav.some(f=>f.link==i.link);
+              b.textContent=saved?"★":"☆";
+              b.onclick=()=>{fav=saved?fav.filter(f=>f.link!=i.link):[i,...fav];localStorage.setItem("fav",JSON.stringify(fav));draw()};
+              r.append(a,b);m.append(r);
+            });
+          }
+          draw();
+          fetch(URL_NEWS,{cache:"no-store"}).then(r=>r.json()).then(d=>{items=d.items;s.textContent="Mise à jour du "+d.date;draw()})
+            .catch(()=>s.textContent="Pas d'infos : vérifie la connexion et que le dépôt est public.");
+          </script>
+          EOF
+          sed -i "s#__REPO__#${{ github.repository }}#" $M/assets/index.html
+
+      - uses: actions/setup-java@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          gradle-version: "8.9"
+
+      - name: Fabriquer et publier l'APK
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gradle -p app_src assembleDebug
+          cp app_src/app/build/outputs/apk/debug/app-debug.apk MaVeille.apk
+          gh release delete apk --yes || true
+          gh release create apk MaVeille.apk --title "MaVeille APK" --notes "Télécharge MaVeille.apk"
