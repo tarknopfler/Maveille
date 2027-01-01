@@ -1,0 +1,43 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{margin:0;background:#14213d;color:#f5f7fb;font:16px/1.5 sans-serif;min-height:100vh}
+header{position:sticky;top:0;background:#14213d}
+h1{font-size:18px;margin:0;padding:10px 14px 0}
+nav{padding:8px;display:flex;gap:6px;overflow-x:auto}
+button,.cal{background:none;border:1px solid #52638a;color:inherit;border-radius:6px;padding:8px 12px;white-space:nowrap}
+button.on{background:#fca311;color:#14213d;border-color:#fca311}
+article{display:flex;gap:10px;padding:14px;border-bottom:1px solid #2d3d63}
+article button{align-self:start}
+a{color:inherit;text-decoration:none;flex:1}
+p{padding:0 14px}
+.cal{display:block;margin:12px 14px;text-align:center}
+</style>
+<header><h1>MaVeille – Tarknopfler</h1><nav id="n"></nav></header><p id="s">Chargement…</p><main id="m"></main>
+<script>
+const tabs=["Favoris","IA et tech","Guitare et studio","Real Madrid","Trading","Formations","Bons plans"];
+let items=[],fav=JSON.parse(localStorage.getItem("fav")||"[]"),cur=fav.length?0:1,x=null,y=0;
+function draw(){
+  n.textContent="";m.textContent="";
+  tabs.forEach((t,k)=>{const b=document.createElement("button");b.textContent=t;b.className=k==cur?"on":"";b.onclick=()=>go(k);n.append(b)});
+  n.children[cur].scrollIntoView({block:"nearest",inline:"center"});
+  if(tabs[cur]=="Trading"){const c=document.createElement("a");c.className="cal";c.href="https://www.forexfactory.com/calendar";c.textContent="Calendrier économique";m.append(c)}
+  const list=cur?items.filter(i=>i.topic==tabs[cur]):fav;
+  list.forEach(i=>{
+    const r=document.createElement("article"),a=document.createElement("a"),b=document.createElement("button");
+    a.href=i.link;a.textContent=i.title;
+    const saved=fav.some(f=>f.link==i.link);
+    b.textContent=saved?"★":"☆";
+    b.onclick=()=>{fav=saved?fav.filter(f=>f.link!=i.link):[i,...fav];localStorage.setItem("fav",JSON.stringify(fav));draw()};
+    r.append(a,b);m.append(r);
+  });
+  if(!list.length){const p=document.createElement("p");p.textContent=cur?"Rien de neuf ici.":"Touche ☆ sur un article pour le garder.";m.append(p)}
+}
+function go(k){if(k>=0&&k<tabs.length){cur=k;draw();scrollTo(0,0)}}
+addEventListener("touchstart",e=>{x=e.target.closest("nav")?null:e.touches[0].clientX;y=e.touches[0].clientY});
+addEventListener("touchend",e=>{if(x===null)return;const dx=e.changedTouches[0].clientX-x,dy=e.changedTouches[0].clientY-y;
+  if(Math.abs(dx)>60&&Math.abs(dx)>2*Math.abs(dy))go(cur+(dx<0?1:-1))});
+draw();
+fetch("https://raw.githubusercontent.com/tarknopfler/Maveille/HEAD/news.json",{cache:"no-store"}).then(r=>r.json())
+  .then(d=>{items=d.items;s.textContent="Mise à jour du "+d.date;draw()})
+  .catch(()=>s.textContent="Pas d'infos : vérifie la connexion.");
+</script>
