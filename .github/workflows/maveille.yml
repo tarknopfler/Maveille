@@ -2,7 +2,7 @@ name: MaVeille
 on:
   workflow_dispatch:
   schedule:
-    - cron: "0 6 * * *"
+    - cron: "17 4 * * *"
 permissions:
   contents: write
 jobs:
@@ -11,15 +11,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Collecter les infos
+      - name: Collecter les infos et ecrire l'ecran
         run: |
           cat > collect.py <<'EOF'
           import json, datetime, urllib.request, urllib.parse
           import xml.etree.ElementTree as ET
+          from email.utils import parsedate_to_datetime
 
           TOPICS = {
             "IA et tech": ["intelligence artificielle agents", "open source GitHub", "cybersécurité faille"],
-            "Guitare et studio": ["Satriani OR \"Steve Vai\" OR \"Andy Timmons\" OR Santana", "Reaper DAW OR TH-U OR Focusrite"],
+            "Guitare et studio": ['"Steve Vai"', '"Joe Satriani"', '"Andy Timmons"', '"Pink Floyd"', '"Dire Straits" OR "Mark Knopfler"', 'Overloud TH-U', '"Reaper DAW"'],
+            "Real Madrid": ['"Real Madrid" match', '"Real Madrid" transfert', '"Real Madrid" officiel blessure'],
+            "Trading": ["XAUUSD OR \"cours de l'or\"", "Fed inflation emploi américain dollar", "MetaTrader 5 mise à jour", "\"Smart Money Concept\" OR Renko trading"],
             "Formations": ["certification Google gratuite", "formation gratuite certifiante badge"],
             "Bons plans": ["logiciel gratuit offre limitée", "plugin audio gratuit"],
           }
@@ -28,21 +31,28 @@ jobs:
               req = urllib.request.Request(url, headers={"User-Agent": "MaVeille"})
               return urllib.request.urlopen(req, timeout=30).read()
 
-          news = []
+          news, seen = [], set()
           for topic, queries in TOPICS.items():
+              found = []
               for q in queries:
                   try:
-                      url = "https://news.google.com/rss/search?hl=fr&gl=FR&ceid=FR:fr&q=" + urllib.parse.quote(q + " when:7d")
-                      for item in ET.fromstring(get(url)).findall(".//item")[:8]:
-                          news.append({"topic": topic, "title": item.findtext("title"), "link": item.findtext("link")})
+                      days = " when:30d" if topic == "Guitare et studio" else " when:3d" if topic in ("Real Madrid", "Trading") else " when:7d"
+                      url = "https://news.google.com/rss/search?hl=fr&gl=FR&ceid=FR:fr&q=" + urllib.parse.quote(q + days)
+                      for item in ET.fromstring(get(url)).findall(".//item")[:6]:
+                          link = item.findtext("link")
+                          if link not in seen:
+                              seen.add(link)
+                              ts = int(parsedate_to_datetime(item.findtext("pubDate")).timestamp())
+                              found.append({"topic": topic, "title": item.findtext("title"), "link": link, "ts": ts})
                   except Exception as e:
                       print(q, e)
+              news += sorted(found, key=lambda i: -i["ts"])
 
           try:
               since = (datetime.date.today() - datetime.timedelta(days=7)).isoformat()
-              data = json.loads(get("https://api.github.com/search/repositories?sort=stars&per_page=10&q=created:>" + since))
+              data = json.loads(get("https://api.github.com/search/repositories?sort=stars&per_page=8&q=created:>" + since))
               for r in data["items"]:
-                  news.append({"topic": "IA et tech", "title": r["full_name"] + " : " + (r["description"] or "")[:120], "link": r["html_url"]})
+                  news.append({"topic": "IA et tech", "title": "GitHub : " + r["full_name"] + " : " + (r["description"] or "")[:100], "link": r["html_url"], "ts": 0})
           except Exception as e:
               print("github", e)
 
@@ -52,9 +62,57 @@ jobs:
               json.dump({"date": datetime.date.today().isoformat(), "items": news}, f, ensure_ascii=False)
           EOF
           python3 collect.py
+
+          cat > app.html <<'EOF'
+          <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+          <style>
+          body{margin:0;background:#14213d;color:#f5f7fb;font:16px/1.5 sans-serif;min-height:100vh}
+          header{position:sticky;top:0;background:#14213d}
+          h1{font-size:18px;margin:0;padding:10px 14px 0}
+          nav{padding:8px;display:flex;gap:6px;overflow-x:auto}
+          button,.cal{background:none;border:1px solid #52638a;color:inherit;border-radius:6px;padding:8px 12px;white-space:nowrap}
+          button.on{background:#fca311;color:#14213d;border-color:#fca311}
+          article{display:flex;gap:10px;padding:14px;border-bottom:1px solid #2d3d63}
+          article button{align-self:start}
+          a{color:inherit;text-decoration:none;flex:1}
+          p{padding:0 14px}
+          .cal{display:block;margin:12px 14px;text-align:center}
+          </style>
+          <header><h1>MaVeille – Tarknopfler</h1><nav id="n"></nav></header><p id="s">Chargement…</p><main id="m"></main>
+          <script>
+          const tabs=["Favoris","IA et tech","Guitare et studio","Real Madrid","Trading","Formations","Bons plans"];
+          let items=[],fav=JSON.parse(localStorage.getItem("fav")||"[]"),cur=fav.length?0:1,x=null,y=0;
+          function draw(){
+            n.textContent="";m.textContent="";
+            tabs.forEach((t,k)=>{const b=document.createElement("button");b.textContent=t;b.className=k==cur?"on":"";b.onclick=()=>go(k);n.append(b)});
+            n.children[cur].scrollIntoView({block:"nearest",inline:"center"});
+            if(tabs[cur]=="Trading"){const c=document.createElement("a");c.className="cal";c.href="https://www.forexfactory.com/calendar";c.textContent="Calendrier économique";m.append(c)}
+            const list=cur?items.filter(i=>i.topic==tabs[cur]):fav;
+            list.forEach(i=>{
+              const r=document.createElement("article"),a=document.createElement("a"),b=document.createElement("button");
+              a.href=i.link;a.textContent=i.title;
+              const saved=fav.some(f=>f.link==i.link);
+              b.textContent=saved?"★":"☆";
+              b.onclick=()=>{fav=saved?fav.filter(f=>f.link!=i.link):[i,...fav];localStorage.setItem("fav",JSON.stringify(fav));draw()};
+              r.append(a,b);m.append(r);
+            });
+            if(!list.length){const p=document.createElement("p");p.textContent=cur?"Rien de neuf ici.":"Touche ☆ sur un article pour le garder.";m.append(p)}
+          }
+          function go(k){if(k>=0&&k<tabs.length){cur=k;draw();scrollTo(0,0)}}
+          addEventListener("touchstart",e=>{x=e.target.closest("nav")?null:e.touches[0].clientX;y=e.touches[0].clientY});
+          addEventListener("touchend",e=>{if(x===null)return;const dx=e.changedTouches[0].clientX-x,dy=e.changedTouches[0].clientY-y;
+            if(Math.abs(dx)>60&&Math.abs(dx)>2*Math.abs(dy))go(cur+(dx<0?1:-1))});
+          draw();
+          fetch("https://raw.githubusercontent.com/__REPO__/HEAD/news.json",{cache:"no-store"}).then(r=>r.json())
+            .then(d=>{items=d.items;s.textContent="Mise à jour du "+d.date;draw()})
+            .catch(()=>s.textContent="Pas d'infos : vérifie la connexion.");
+          </script>
+          EOF
+          sed -i "s#__REPO__#${{ github.repository }}#" app.html
+
           git config user.name maveille
           git config user.email maveille@users.noreply.github.com
-          git add news.json
+          git add news.json app.html
           git commit -m "Veille du jour" || echo "Rien de neuf"
           git push
 
@@ -62,7 +120,8 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         run: |
           M=app_src/app/src/main
-          mkdir -p $M/java/fr/maveille $M/assets
+          J=$M/java/fr/maveille
+          mkdir -p $J
           cat > app_src/settings.gradle <<'EOF'
           pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
           dependencyResolutionManagement { repositories { google(); mavenCentral() } }
@@ -73,12 +132,14 @@ jobs:
           android {
               namespace 'fr.maveille'
               compileSdk 34
-              defaultConfig { applicationId 'fr.maveille'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
+              defaultConfig { applicationId 'fr.maveille'; minSdk 26; targetSdk 34; versionCode 2; versionName '2.0' }
           }
           EOF
           cat > $M/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
             <application android:label="MaVeille" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true">
                 <intent-filter>
@@ -86,21 +147,44 @@ jobs:
                   <category android:name="android.intent.category.LAUNCHER"/>
                 </intent-filter>
               </activity>
+              <receiver android:name=".Veille" android:exported="false">
+                <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/></intent-filter>
+              </receiver>
             </application>
           </manifest>
           EOF
-          cat > $M/java/fr/maveille/MainActivity.java <<'EOF'
+          cat > $J/Net.java <<'EOF'
+          package fr.maveille;
+          import java.io.*;
+          import java.net.*;
+
+          class Net {
+              static String get(String name) throws IOException {
+                  HttpURLConnection c = (HttpURLConnection) new URL("https://raw.githubusercontent.com/__REPO__/HEAD/" + name).openConnection();
+                  c.setConnectTimeout(4000);
+                  c.setReadTimeout(4000);
+                  if (c.getResponseCode() != 200) throw new IOException("HTTP " + c.getResponseCode());
+                  try (InputStream in = c.getInputStream()) {
+                      ByteArrayOutputStream out = new ByteArrayOutputStream();
+                      byte[] buf = new byte[8192];
+                      for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+                      return out.toString("UTF-8");
+                  }
+              }
+          }
+          EOF
+          cat > $J/MainActivity.java <<'EOF'
           package fr.maveille;
           import android.app.Activity;
-          import android.content.Intent;
-          import android.net.Uri;
-          import android.os.Bundle;
+          import android.content.*;
+          import android.os.*;
           import android.webkit.*;
 
           public class MainActivity extends Activity {
+              private WebView w;
               protected void onCreate(Bundle b) {
                   super.onCreate(b);
-                  WebView w = new WebView(this);
+                  w = new WebView(this);
                   w.setFitsSystemWindows(true);
                   w.getSettings().setJavaScriptEnabled(true);
                   w.getSettings().setDomStorageEnabled(true);
@@ -111,44 +195,82 @@ jobs:
                       }
                   });
                   setContentView(w);
-                  w.loadUrl("file:///android_asset/index.html");
+                  if (Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+                  Veille.schedule(this);
+                  SharedPreferences p = getPreferences(MODE_PRIVATE);
+                  String saved = p.getString("page", null);
+                  if (saved != null) show(saved);
+                  new Thread(() -> {
+                      try {
+                          String page = Net.get("app.html");
+                          if (!page.equals(saved)) {
+                              p.edit().putString("page", page).apply();
+                              runOnUiThread(() -> show(page));
+                          }
+                      } catch (Exception e) {
+                          if (saved == null) runOnUiThread(() -> show("<meta charset=utf-8><p>Pas de connexion. Ferme puis rouvre l'application."));
+                      }
+                  }).start();
+              }
+              private void show(String page) {
+                  w.loadDataWithBaseURL("https://maveille.app/", page, "text/html", "utf-8", null);
               }
           }
           EOF
-          cat > $M/assets/index.html <<'EOF'
-          <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-          <style>
-          body{margin:0;background:#14213d;color:#f5f7fb;font:16px/1.5 sans-serif}
-          nav{position:sticky;top:0;background:#14213d;padding:8px;display:flex;gap:6px;overflow-x:auto}
-          button{background:none;border:1px solid #52638a;color:inherit;border-radius:6px;padding:8px 12px;white-space:nowrap}
-          button.on{background:#fca311;color:#14213d;border-color:#fca311}
-          article{display:flex;gap:10px;padding:14px;border-bottom:1px solid #2d3d63}
-          a{color:inherit;text-decoration:none;flex:1}
-          p{padding:0 14px}
-          </style>
-          <nav id="n"></nav><p id="s">Chargement…</p><main id="m"></main>
-          <script>
-          const URL_NEWS="https://raw.githubusercontent.com/__REPO__/HEAD/news.json";
-          const tabs=["IA et tech","Guitare et studio","Formations","Bons plans","Favoris"];
-          let items=[],tab=tabs[0],fav=JSON.parse(localStorage.getItem("fav")||"[]");
-          function draw(){
-            n.textContent="";m.textContent="";
-            tabs.forEach(t=>{const b=document.createElement("button");b.textContent=t;b.className=t==tab?"on":"";b.onclick=()=>{tab=t;draw()};n.append(b)});
-            (tab=="Favoris"?fav:items.filter(i=>i.topic==tab)).forEach(i=>{
-              const r=document.createElement("article"),a=document.createElement("a"),b=document.createElement("button");
-              a.href=i.link;a.textContent=i.title;
-              const saved=fav.some(f=>f.link==i.link);
-              b.textContent=saved?"★":"☆";
-              b.onclick=()=>{fav=saved?fav.filter(f=>f.link!=i.link):[i,...fav];localStorage.setItem("fav",JSON.stringify(fav));draw()};
-              r.append(a,b);m.append(r);
-            });
+          cat > $J/Veille.java <<'EOF'
+          package fr.maveille;
+          import android.app.*;
+          import android.content.*;
+          import java.util.*;
+          import org.json.*;
+
+          public class Veille extends BroadcastReceiver {
+              static void schedule(Context c) {
+                  Calendar t = Calendar.getInstance();
+                  t.set(Calendar.HOUR_OF_DAY, 8);
+                  t.set(Calendar.MINUTE, 0);
+                  t.set(Calendar.SECOND, 0);
+                  if (t.getTimeInMillis() <= System.currentTimeMillis()) t.add(Calendar.DATE, 1);
+                  PendingIntent pi = PendingIntent.getBroadcast(c, 0, new Intent(c, Veille.class),
+                          PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+                  c.getSystemService(AlarmManager.class).setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, t.getTimeInMillis(), pi);
+              }
+              public void onReceive(Context c, Intent intent) {
+                  schedule(c);
+                  if (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) return;
+                  PendingResult done = goAsync();
+                  new Thread(() -> {
+                      try { send(c); } catch (Exception e) { e.printStackTrace(); }
+                      done.finish();
+                  }).start();
+              }
+              private void send(Context c) throws Exception {
+                  JSONArray items = new JSONObject(Net.get("news.json")).getJSONArray("items");
+                  long limit = System.currentTimeMillis() / 1000 - 48 * 3600;
+                  List<String> lines = new ArrayList<>();
+                  for (String topic : new String[]{"Real Madrid", "Guitare et studio", "Trading", "IA et tech"}) {
+                      for (int i = 0; i < items.length(); i++) {
+                          JSONObject o = items.getJSONObject(i);
+                          if (topic.equals(o.getString("topic")) && o.getLong("ts") > limit) {
+                              lines.add("• " + o.getString("title"));
+                              break;
+                          }
+                      }
+                  }
+                  if (lines.isEmpty()) return;
+                  NotificationManager nm = c.getSystemService(NotificationManager.class);
+                  nm.createNotificationChannel(new NotificationChannel("matin", "Brief du matin", NotificationManager.IMPORTANCE_DEFAULT));
+                  PendingIntent open = PendingIntent.getActivity(c, 1, new Intent(c, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+                  nm.notify(1, new Notification.Builder(c, "matin")
+                          .setSmallIcon(android.R.drawable.ic_dialog_info)
+                          .setContentTitle("MaVeille : " + lines.size() + " nouveautés")
+                          .setContentText(lines.get(0))
+                          .setStyle(new Notification.BigTextStyle().bigText(String.join("\n", lines)))
+                          .setContentIntent(open).setAutoCancel(true).build());
+              }
           }
-          draw();
-          fetch(URL_NEWS,{cache:"no-store"}).then(r=>r.json()).then(d=>{items=d.items;s.textContent="Mise à jour du "+d.date;draw()})
-            .catch(()=>s.textContent="Pas d'infos : vérifie la connexion et que le dépôt est public.");
-          </script>
           EOF
-          sed -i "s#__REPO__#${{ github.repository }}#" $M/assets/index.html
+          sed -i "s#__REPO__#${{ github.repository }}#" $J/Net.java
 
       - uses: actions/setup-java@v4
         if: github.event_name == 'workflow_dispatch'
